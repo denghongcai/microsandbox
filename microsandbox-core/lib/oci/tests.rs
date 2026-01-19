@@ -188,3 +188,13 @@ async fn test_docker_fetch_image_blob() -> anyhow::Result<()> {
 
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "makes network requests to Docker registry to pull an image"]
+async fn test_docker_pull_single_arch_image() -> anyhow::Result<()> {
+    let (registry, _db, _dir) = mock_registry_and_db().await;
+    let reference = Reference::from_str("docker.io/buehler/tmpstuff").unwrap();
+    let result = registry.pull_image(&reference).await;
+    assert!(result.is_ok(), "{:?}", result.err());
+    Ok(())
+}
