@@ -286,15 +286,48 @@ where
         let fetch_details_sp =
             term::create_spinner(FETCH_IMAGE_DETAILS_MSG.to_string(), None, None);
 
-        let index = self.fetch_index(reference).await?;
-        let size = match index {
-            OciManifest::Image(m) => m.config.size,
+        let manifest_or_index = self.fetch_index(reference).await?;
+
+        let size = match &manifest_or_index {
+            OciManifest::Image(m) => m.config.size + m.layers.iter().map(|l| l.size).sum::<i64>(),
             OciManifest::ImageIndex(m) => m.manifests.iter().map(|m| m.size).sum(),
         };
         let image_id = db::save_or_update_image(&self.db, &reference.as_db_key(), size).await?;
 
         // Fetch and save manifest
-        let (manifest, config) = self.fetch_manifest_and_config(reference).await?;
+        let (manifest, config) = match manifest_or_index {
+            OciManifest::Image(manifest) => {
+                let config_digest = Digest::from_str(&manifest.config.digest)?;
+                let layer = LayerDescriptor {
+                    digest: config_digest.as_ref(),
+                    urls: &None,
+                };
+
+                let stream = self
+                    .client
+                    .pull_blob_stream_partial(reference, &layer, 0, None)
+                    .await?;
+
+                let stream = match stream {
+                    BlobResponse::Full(s) => s,
+                    BlobResponse::Partial(s) => s,
+                };
+
+                let mut config_bytes = Vec::new();
+                let mut stream = stream.stream.map(|r| r.map_err(MicrosandboxError::from));
+                while let Some(chunk) = stream.next().await {
+                    config_bytes.extend_from_slice(&chunk?);
+                }
+
+                let oci_config =
+                    OciConfig::oci_v1(config_bytes, manifest.annotations.clone());
+                let config_file = OciConfigFile::try_from(oci_config)?;
+
+                (manifest, config_file)
+            }
+            OciManifest::ImageIndex(_) => self.fetch_manifest_and_config(reference).await?,
+        };
+
         let manifest_id = db::save_manifest(&self.db, image_id, &manifest).await?;
         db::save_config(&self.db, manifest_id, &config).await?;
 
